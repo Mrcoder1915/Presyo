@@ -1,0 +1,32 @@
+# Imports DA prices, sends price alerts and removes old photos.
+# Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY under Settings > Secrets and variables > Actions.
+name: Daily jobs
+on:
+  schedule:
+    - cron: '0 2,9 * * *'   # 10:00 and 17:00 Philippine time
+  workflow_dispatch:
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+    defaults:
+      run:
+        working-directory: jobs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: jobs/package-lock.json
+      - run: npm ci
+      - run: npm run ingest
+      - run: npm run alerts
+        if: ${{ !cancelled() }}
+      - run: npm run cleanup
+        if: ${{ !cancelled() }}

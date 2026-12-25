@@ -1,0 +1,120 @@
+// Builds the geography: PSGC towns with boundaries, and public markets from OpenStreetMap.
+// Outputs supabase/seed/*.sql and the data bundled inside the app. Downloads are cached in .cache/.
+//   towns:   github.com/faeldon/philippines-json-maps (PSA PSGC, MIT)
+//   names:   psgc.gitlab.io/api
+//   markets: OpenStreetMap contributors (ODbL), via the Overpass API
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { areaKm2, centroid, pointInGeometry, haversineM } from './lib/geo.mjs';
+import { sqlString, insert } from './lib/sql.mjs';
+
+const MAPS = 'https://raw.githubusercontent.com/faeldon/philippines-json-maps/master/latest/geojson';
+const PSGC = 'https://psgc.gitlab.io/api';
+const NCR = '1300000000';
+const cache = new URL('./.cache/', import.meta.url);
+mkdirSync(cache, { recursive: true });
+mkdirSync(new URL('../supabase/seed/', import.meta.url), { recursive: true });
+mkdirSync(new URL('../mobile/assets/data/', import.meta.url), { recursive: true });
+
+async function json(name, url, init) {
+  const file = new URL(name, cache);
+  if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8'));
+  const res = await fetch(url, { headers: { 'User-Agent': 'generic-geo-import' }, ...init });
+  if (!res.ok) throw new Error(`${res.status} ${url}`);
+  const text = await res.text();
+  writeFileSync(file, text);
+  return JSON.parse(text);
+}
+
+const psgc10 = (list) => new Map(list.map((x) => [x.psgc10DigitCode, x.name]));
+const regionNames = psgc10(await json('regions.json', `${PSGC}/regions.json`));
+// Negros Island Region (2024) is missing from the source's region list.
+if (!regionNames.has('1800000000')) regionNames.set('1800000000', 'Negros Island Region');
+const provinceNames = psgc10(await json('provinces.json', `${PSGC}/provinces.json`));
+const cityNames = new Map((await json('cities.json', `${PSGC}/cities-municipalities.json`))
+  .map((x) => [x.psgc10DigitCode, x]));
+
+const tree = await json('tree.json', 'https://api.github.com/repos/faeldon/philippines-json-maps/git/trees/master?recursive=1');
+const files = tree.tree.map((e) => e.path).filter((p) => p.startsWith('latest/geojson/provdists/lowres/'));
+
+const towns = [];
+for (const path of files) {
+  const name = path.split('/').at(-1);
+  const geo = await json(name, `${MAPS}/provdists/lowres/${name}`);
+  for (const f of geo.features) {
+    const p = f.properties;
+    if (!f.geometry || !p.adm3_psgc) continue;
+    const code = String(p.adm3_psgc).padStart(10, '0');
+    const region = String(p.adm1_psgc).padStart(10, '0');
+    const adm2 = String(p.adm2_psgc).padStart(10, '0');
+    const listed = cityNames.get(code);
+    const [lng, lat] = centroid(f.geometry);
+    towns.push({
+      code,
+      name: (listed?.name ?? p.adm3_en).replace(/^City of (.*)$/, '$1 City'),
+      region,
+      // Metro Manila "districts" and stand-alone cities are not provinces.
+      province: region !== NCR && provinceNames.has(adm2) ? adm2 : null,
+      isCity: listed?.isCity ?? /City/.test(p.adm3_en),
+      lat: +lat.toFixed(5),
+      lng: +lng.toFixed(5),
+      geometry: f.geometry,
+      area: areaKm2(f.geometry),
+    });
+  }
+}
+const unique = [...new Map(towns.map((t) => [t.code, t])).values()].sort((a, b) => a.code.localeCompare(b.code));
+const regions = [...new Set(unique.map((t) => t.region))].sort();
+const provinces = [...new Map(unique.filter((t) => t.province).map((t) => [t.province, t.region]))].sort();
+
+const osm = await json('markets.json', 'https://overpass-api.de/api/interpreter', {
+  method: 'POST',
+  headers: { 'User-Agent': 'generic-geo-import' },
+  body: new URLSearchParams({
+    data: '[out:json][timeout:120];area["ISO3166-1"="PH"][admin_level=2]->.a;nwr["amenity"="marketplace"](area.a);out center tags;',
+  }),
+});
+
+const markets = [];
+const skipped = { unnamed: 0, outside: 0, closed: 0, duplicate: 0 };
+for (const e of [...osm.elements].sort((a, b) => a.id - b.id)) {
+  const name = e.tags?.name?.trim();
+  const lat = e.lat ?? e.center?.lat;
+  const lng = e.lon ?? e.center?.lon;
+  if (!name || lat === undefined) { skipped.unnamed++; continue; }
+  if (/temporary|closed|former|demolished/i.test(name)) { skipped.closed++; continue; }
+  const town = unique.filter((t) => pointInGeometry(lng, lat, t.geometry)).sort((a, b) => a.area - b.area)[0];
+  if (!town) { skipped.outside++; continue; }
+  const same = markets.some((m) => m.town === town.code
+    && (m.name.toLowerCase() === name.toLowerCase() || haversineM(m.lat, m.lng, lat, lng) < 60));
+  if (same) { skipped.duplicate++; continue; }
+  markets.push({ id: markets.length + 1, town: town.code, name, lat: +lat.toFixed(6), lng: +lng.toFixed(6), osm: `${e.type}/${e.id}` });
+}
+
+const point = (lat, lng) => `st_geogfromtext('point(${lng} ${lat})')`;
+const boundary = (g) => {
+  const multi = g.type === 'Polygon' ? { type: 'MultiPolygon', coordinates: [g.coordinates] } : g;
+  return `st_geomfromgeojson(${sqlString(JSON.stringify(multi))})::geography`;
+};
+const header = '-- Generated by jobs/import-geo.mjs. Do not edit by hand.\nset search_path = public, extensions;\n';
+
+writeFileSync(new URL('../supabase/seed/01_geography.sql', import.meta.url), header
+  + insert('regions', ['code', 'name'], regions.map((r) => [sqlString(r), sqlString(regionNames.get(r) ?? r)]), '(code) do nothing')
+  + insert('provinces', ['code', 'region_code', 'name'],
+    provinces.map(([p, r]) => [sqlString(p), sqlString(r), sqlString(provinceNames.get(p))]), '(code) do nothing')
+  + insert('towns', ['code', 'region_code', 'province_code', 'name', 'is_city', 'center', 'boundary'],
+    unique.map((t) => [sqlString(t.code), sqlString(t.region), sqlString(t.province), sqlString(t.name), t.isCity,
+      point(t.lat, t.lng), boundary(t.geometry)]), '(code) do nothing', 100));
+
+writeFileSync(new URL('../supabase/seed/02_markets.sql', import.meta.url), `${header}-- Market data © OpenStreetMap contributors, ODbL.\n`
+  + insert('markets', ['town_code', 'name', 'location'],
+    markets.map((m) => [sqlString(m.town), sqlString(m.name), point(m.lat, m.lng)]), '(town_code, name) do nothing'));
+
+writeFileSync(new URL('../mobile/assets/data/geo.json', import.meta.url), JSON.stringify({
+  attribution: 'Markets © OpenStreetMap contributors (ODbL). Towns: PSA PSGC.',
+  regions: Object.fromEntries(regions.map((r) => [r, regionNames.get(r) ?? r])),
+  provinces: Object.fromEntries(provinces.map(([p]) => [p, provinceNames.get(p)])),
+  towns: unique.map((t) => [t.code, t.name, t.region, t.province, t.lat, t.lng]),
+  markets: markets.map((m) => [m.id, m.town, m.name, m.lat, m.lng]),
+}));
+
+console.log({ regions: regions.length, provinces: provinces.length, towns: unique.length, markets: markets.length, skipped });

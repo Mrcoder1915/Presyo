@@ -1,0 +1,25 @@
+{
+  "name": "presyo-jobs",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "geo": "node import-geo.mjs",
+    "seed": "node build-seed.mjs",
+    "ingest": "node ingest-da.mjs",
+    "alerts": "node send-alerts.mjs",
+    "cleanup": "node cleanup-photos.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-postgis": "^0.3.4"
+  },
+  "license": "MIT"
+}
