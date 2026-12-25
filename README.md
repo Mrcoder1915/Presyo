@@ -4,10 +4,19 @@ Daily *palengke* prices for Filipino shoppers, by city and municipality.
 
 Presyo shows what meat, seafood, vegetables, rice and pantry basics cost near you, combining the Department of Agriculture's published prices with reports from people at the market. It is in Tagalog and English, and built for budget Android phones and patchy data.
 
-**Status: pre-release.** The app runs against a live Supabase project through Expo Go. The daily jobs, push notifications and installable builds are not set up yet. See [Known limitations](#known-limitations).
+**Status: portfolio project.** It is not a live service. Without configuration it runs in demo mode on a snapshot of real DA prices. It has been tried on an Android emulator and phone through Expo Go, and against a Supabase project. The scheduled jobs, push notifications and installable builds are not set up. See [Known limitations](#known-limitations).
+
+## Screenshots
+
+| Official prices | Town without local data | Report a price (Tagalog) | Choose a town |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/prices.png" width="200" alt="Price list for Quezon City with official DA prices"> | <img src="docs/screenshots/reference.png" width="200" alt="Cabanatuan City with Metro Manila prices shown only as a reference"> | <img src="docs/screenshots/report.png" width="200" alt="Price report form confirming the reporter is at the market, with a photo attached"> | <img src="docs/screenshots/towns.png" width="200" alt="Region list in the town picker"> |
+
+Taken on an Android emulator in demo mode; the report photo is the emulator's test camera.
 
 ## Contents
 
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Tech stack](#tech-stack)
